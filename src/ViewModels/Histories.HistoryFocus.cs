@@ -228,6 +228,7 @@ namespace SourceGit.ViewModels
             _historyHighlights = highlightedCommits;
             Commits = commits;
             OnPropertyChanged(nameof(HistoryScopeDescription));
+            _searchCommitContext?.OnHistoryChanged();
         }
 
         public void NotifyHistoryScopeChanged()
@@ -241,6 +242,7 @@ namespace SourceGit.ViewModels
             OnPropertyChanged(nameof(HistoryBranchName));
             OnPropertyChanged(nameof(HistoryScopeDescription));
             OnPropertyChanged(nameof(AvailableHistoryBranches));
+            _searchCommitContext?.NotifyFocusChanged();
         }
 
         private Models.Branch FindHistoryBranch(string name)

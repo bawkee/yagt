@@ -16,13 +16,25 @@ namespace SourceGit.Commands
             _markMerged = markMerged;
         }
 
-        public QueryCommits(string repo, string filter, Models.CommitSearchMethod method, bool onlyCurrentBranch)
+        public QueryCommits(string repo, string filter, Models.CommitSearchMethod method, bool onlyCurrentBranch,
+            IReadOnlyList<string> focusedRefs = null, bool firstParentOnly = false)
         {
             var builder = new StringBuilder();
             builder.Append("log -1000 --date-order --no-show-signature --decorate=full --format=%H%x00%P%x00%D%x00%aN±%aE%x00%at%x00%cN±%cE%x00%ct%x00%s ");
 
-            if (!onlyCurrentBranch)
+            if (focusedRefs != null)
+            {
+                // Search only what the focused history shows, following the same refs and parent traversal.
+                if (firstParentOnly)
+                    builder.Append("--first-parent ");
+
+                foreach (var reference in focusedRefs)
+                    builder.Append(reference.Quoted()).Append(' ');
+            }
+            else if (!onlyCurrentBranch)
+            {
                 builder.Append("--branches --remotes ");
+            }
 
             if (method == Models.CommitSearchMethod.ByAuthor)
             {

@@ -882,6 +882,7 @@
   <x:String x:Key="Text.Repository.Search.ByPath" xml:space="preserve">Path</x:String>
   <x:String x:Key="Text.Repository.Search.BySHA" xml:space="preserve">SHA</x:String>
   <x:String x:Key="Text.Repository.Search.InCurrentBranch" xml:space="preserve">Current Branch</x:String>
+  <x:String x:Key="Text.Repository.Search.InFocusedHistory" xml:space="preserve">Searching the focused history only</x:String>
   <x:String x:Key="Text.Repository.Search.Method" xml:space="preserve">SEARCH BY</x:String>
   <x:String x:Key="Text.Repository.Search.NoResults" xml:space="preserve">No commits found</x:String>
   <x:String x:Key="Text.Repository.Search.ToolTip" xml:space="preserve">Search Commits</x:String>

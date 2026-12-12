@@ -510,6 +510,7 @@ internal static class Program
         Check(histories.AdditionalHistoryBranches.Count == 1, "additional branch is visible in the scope controls");
         Refresh(repo, () => histories.RemoveHistoryBranch(remote));
         CheckSet(histories.Commits.Select(c => c.SHA), graph.ReleaseHistory, "removing an additional branch restores the focused scope");
+        CheckFocusedSearch(repo, graph, remote);
 
         Refresh(repo, () => histories.ToggleShowFlag(Models.HistoryShowFlags.FirstParentOnly));
         CheckSet(histories.Commits.Select(c => c.SHA), graph.ReleaseFirstParentHistory, "focused first-parent view follows only the main line");
@@ -582,6 +583,96 @@ internal static class Program
         CheckSet(histories.Commits.Select(c => c.SHA), graph.MasterHistory, "custom history filters are restored after leaving focus");
         repo.ClearHistoryFilters();
         Refresh(repo, () => histories.IsHistoryFocused = true);
+    }
+
+    private static void CheckFocusedSearch(VM.Repository repo, Fixture graph, Models.Branch remote)
+    {
+        var histories = repo.Histories;
+        var search = histories.SearchCommitContext;
+        histories.IsSearchingCommits = true;
+
+        const string REPEATED = "same subject on different branches";
+        CheckSet(Search(search, REPEATED), [graph.ReleaseTip],
+            "focused search finds only the matching commit of the focused branch");
+        Check(search.Results.All(c => histories.Commits.Any(h => string.Equals(h.SHA, c.SHA, StringComparison.Ordinal))),
+            "every focused search result exists in the focused history list");
+        Check(search.Results.All(c => c.IsMerged == histories.Commits.Find(h => string.Equals(h.SHA, c.SHA, StringComparison.Ordinal)).IsMerged),
+            "focused search results keep the merged state of the focused history");
+        CheckSet(Search(search, "master first commit"), [], "focused search ignores matches that only exist on other branches");
+        CheckSet(Search(search, graph.MasterTip, Models.CommitSearchMethod.BySHA), [], "focused SHA search ignores commits outside the focused history");
+        CheckSet(Search(search, graph.ReleaseTip, Models.CommitSearchMethod.BySHA), [graph.ReleaseTip], "focused SHA search finds commits inside the focused history");
+        CheckSet(Search(search, "merged topic commit"), [graph.MergedSide], "focused search follows every parent by default");
+
+        Refresh(repo, () => histories.ToggleShowFlag(Models.HistoryShowFlags.FirstParentOnly));
+        PumpUntil(() => !search.IsQuerying && search.Results is { Count: 0 });
+        CheckSet(search.Results.Select(c => c.SHA), [], "focused first-parent search no longer finds commits hidden by first-parent traversal");
+        Refresh(repo, () => histories.ToggleShowFlag(Models.HistoryShowFlags.FirstParentOnly));
+        PumpUntil(() => !search.IsQuerying && search.Results is { Count: 1 });
+        CheckSet(search.Results.Select(c => c.SHA), [graph.MergedSide], "leaving first-parent traversal refreshes the focused search results");
+
+        Refresh(repo, () => histories.AddHistoryBranch(remote));
+        CheckSet(Search(search, "remote-only branch tip"), [graph.RemoteOnly], "focused search includes additional history branches");
+        Refresh(repo, () => histories.RemoveHistoryBranch(remote));
+        PumpUntil(() => !search.IsQuerying && search.Results is { Count: 0 });
+        CheckSet(search.Results.Select(c => c.SHA), [], "removing an additional branch refreshes the focused search results");
+
+        Search(search, REPEATED);
+        Refresh(repo, () => histories.IsHistoryFocused = false);
+        PumpUntil(() => !search.IsQuerying && search.Results is { Count: 2 });
+        CheckSet(search.Results.Select(c => c.SHA), [graph.ReleaseTip, graph.RepeatedSubject],
+            "turning focus off refreshes the search over every branch");
+        Refresh(repo, () => histories.IsHistoryFocused = true);
+        PumpUntil(() => !search.IsQuerying && search.Results is { Count: 1 });
+        CheckSet(search.Results.Select(c => c.SHA), [graph.ReleaseTip], "turning focus on refreshes the search back to the focused history");
+
+        histories.IsSearchingCommits = false;
+        histories.SelectedCommits = [histories.Commits.Find(c => string.Equals(c.SHA, graph.ReleaseTip, StringComparison.Ordinal))];
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    private static void RenderSearchPanel(VM.Repository repo, Views.Repository view, Window window, bool focused, string suffix)
+    {
+        var histories = repo.Histories;
+        // The launcher page swaps the branch tree for the search panel; mirror that binding here.
+        var normalSidebar = view.IsNormalSidebarVisible;
+        histories.IsSearchingCommits = true;
+        view.IsCommitSearchPanelVisible = true;
+        view.IsNormalSidebarVisible = false;
+        Search(histories.SearchCommitContext, "same subject on different branches");
+        Arrange(window);
+
+        var panel = view.FindControl<Views.CommitSearchView>("CommitSearchPanel");
+        var hint = panel.GetVisualDescendants().OfType<TextBlock>()
+            .Single(t => string.Equals(t.Text, App.Text("Repository.Search.InFocusedHistory"), StringComparison.Ordinal));
+        var currentBranchOption = panel.GetVisualDescendants().OfType<CheckBox>().Single();
+        Check(panel.IsEffectivelyVisible && hint.IsEffectivelyVisible == focused && currentBranchOption.IsEffectivelyVisible == !focused,
+            $"search panel shows the focused-scope hint instead of the current-branch option only in focused history ({suffix})");
+        Check(histories.SearchCommitContext.Results.Count == (focused ? 1 : 2),
+            $"search panel lists {(focused ? "only focused" : "all")} matches ({suffix})");
+        Check(!focused || hint.Bounds.Width > 0 && hint.Bounds.Right <= panel.Bounds.Width,
+            $"focused-scope hint fits inside the search panel ({suffix})");
+        RenderControl(window, $"history-search-{suffix}.png");
+
+        // "shared history" is merged into the checked-out branch in both scopes, so its tick shows whether focus hides it.
+        Search(histories.SearchCommitContext, "shared history");
+        Arrange(window);
+        var ticks = panel.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>()
+            .Count(p => p.IsEffectivelyVisible && p.Fill is ISolidColorBrush { Color: var color } && color == Colors.Green);
+        Check(histories.SearchCommitContext.Results is [{ IsMerged: true }] && ticks == (focused ? 0 : 1),
+            $"merged tick is {(focused ? "hidden in focused history" : "shown in overview")} search results ({suffix}, ticks {ticks})");
+
+        histories.IsSearchingCommits = false;
+        view.IsCommitSearchPanelVisible = false;
+        view.IsNormalSidebarVisible = normalSidebar;
+        Arrange(window);
+    }
+
+    private static string[] Search(VM.SearchCommitContext search, string filter, Models.CommitSearchMethod method = Models.CommitSearchMethod.ByMessage)
+    {
+        search.Method = (int)method;
+        search.Filter = filter;
+        Await(search.StartSearchAsync());
+        return search.Results?.Select(c => c.SHA).ToArray() ?? [];
     }
 
     private static void CheckSettingsMigration(VM.Repository repo)
@@ -703,6 +794,8 @@ internal static class Program
                                 "compact branch row displays names without a narrative prefix");
                         }
                         RenderControl(window, $"history-{presentation.Name}-{theme}-{width}-{scale * 100}.png");
+                        if (width == 1200 && !string.Equals(presentation.Name, "HighlightSelectedBranch", StringComparison.Ordinal))
+                            RenderSearchPanel(repo, view, window, presentation.Focused, $"{presentation.Name}-{theme}-{scale * 100}");
                         if (presentation.Focused && width == 1200)
                             CheckHistoryControls(repo, view, window, $"{theme}-{scale * 100}");
                     }

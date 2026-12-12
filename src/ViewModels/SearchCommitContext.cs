@@ -46,6 +46,11 @@ namespace SourceGit.ViewModels
             }
         }
 
+        public bool IsFocusedHistory
+        {
+            get => _histories.IsHistoryFocused;
+        }
+
         public List<object> Suggestions
         {
             get => _suggestions;
@@ -94,6 +99,25 @@ namespace SourceGit.ViewModels
             Filter = string.Empty;
             Selected = null;
             Results = null;
+            _searchedScope = null;
+        }
+
+        public void NotifyFocusChanged()
+        {
+            OnPropertyChanged(nameof(IsFocusedHistory));
+        }
+
+        // Called after the history list was replaced. Focused searches only list commits present in the
+        // loaded history, so results must be rebuilt when the focus scope changed or was still loading.
+        public void OnHistoryChanged()
+        {
+            if (_searchedScope == null || string.IsNullOrEmpty(_filter))
+                return;
+
+            if (_searchedScope.Equals(GetScopeKey(), StringComparison.Ordinal) && !_searchedWhileLoading)
+                return;
+
+            _ = StartSearchAsync();
         }
 
         public Task<bool> StartSearchAsync()
@@ -103,6 +127,7 @@ namespace SourceGit.ViewModels
             Results = null;
             Selected = null;
             Suggestions = null;
+            _searchedScope = null;
 
             if (string.IsNullOrEmpty(_filter))
                 return Task.FromResult(false);
@@ -114,11 +139,23 @@ namespace SourceGit.ViewModels
             var method = (Models.CommitSearchMethod)_method;
             var onlyCurrentBranch = _onlySearchCurrentBranch;
 
+            // In focused history only the commits of the focused refs are reachable from the history list.
+            var focused = _histories.IsHistoryFocused;
+            var focusedRefs = focused ? _histories.GetHistoryRefs() : null;
+            var firstParentOnly = _histories.HasShowFlag(Models.HistoryShowFlags.FirstParentOnly);
+            var loaded = focused ? _histories.Commits : null;
+            _searchedScope = GetScopeKey();
+            _searchedWhileLoading = focused && _histories.IsLoading;
+
             return Task.Run(async () =>
             {
                 var result = new List<Models.Commit>();
 
-                if (method == Models.CommitSearchMethod.BySHA)
+                if (focused && focusedRefs.Count == 0)
+                {
+                    // Nothing is focused yet, so there is nothing to navigate to.
+                }
+                else if (method == Models.CommitSearchMethod.BySHA)
                 {
                     var isCommitSHA = await new Commands.IsCommitSHA(_repo, filter)
                         .GetResultAsync()
@@ -132,13 +169,22 @@ namespace SourceGit.ViewModels
 
                         if (commit != null)
                         {
-                            commit.IsMerged = await new Commands.IsAncestor(_repo, commit.SHA, "HEAD")
-                                .GetResultAsync()
-                                .ConfigureAwait(false);
+                            if (!focused)
+                            {
+                                commit.IsMerged = await new Commands.IsAncestor(_repo, commit.SHA, "HEAD")
+                                    .GetResultAsync()
+                                    .ConfigureAwait(false);
+                            }
 
                             result.Add(commit);
                         }
                     }
+                }
+                else if (focused)
+                {
+                    result = await new Commands.QueryCommits(_repo, filter, method, false, focusedRefs, firstParentOnly)
+                        .GetResultAsync()
+                        .ConfigureAwait(false);
                 }
                 else if (onlyCurrentBranch)
                 {
@@ -166,6 +212,26 @@ namespace SourceGit.ViewModels
                     }
                 }
 
+                if (focused)
+                {
+                    // Keep only commits the focused history list contains, so every result can be navigated to.
+                    var loadedBySHA = new Dictionary<string, Models.Commit>(StringComparer.Ordinal);
+                    foreach (var c in loaded)
+                        loadedBySHA[c.SHA] = c;
+
+                    var navigable = new List<Models.Commit>();
+                    foreach (var c in result)
+                    {
+                        if (loadedBySHA.TryGetValue(c.SHA, out var inHistory))
+                        {
+                            c.IsMerged = inHistory.IsMerged;
+                            navigable.Add(c);
+                        }
+                    }
+
+                    result = navigable;
+                }
+
                 return await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     if (token.IsCancellationRequested || !_histories.IsSearchingCommits)
@@ -188,11 +254,22 @@ namespace SourceGit.ViewModels
 
             _worktreeFiles = null;
             _authors = null;
+            _searchedScope = null;
 
             IsQuerying = false;
             Suggestions = null;
             Results = null;
             GC.Collect();
+        }
+
+        private string GetScopeKey()
+        {
+            if (!_histories.IsHistoryFocused)
+                return string.Empty;
+
+            var firstParent = _histories.HasShowFlag(Models.HistoryShowFlags.FirstParentOnly) ? '1' : '0';
+            var simplified = _histories.HasShowFlag(Models.HistoryShowFlags.SimplifyByDecoration) ? '1' : '0';
+            return $"{firstParent}{simplified}\0{string.Join('\0', _histories.GetHistoryRefs())}";
         }
 
         private void UpdateSuggestions()
@@ -301,6 +378,8 @@ namespace SourceGit.ViewModels
         private int _method = (int)Models.CommitSearchMethod.ByMessage;
         private string _filter = string.Empty;
         private bool _onlySearchCurrentBranch = false;
+        private string _searchedScope = null;
+        private bool _searchedWhileLoading = false;
         private bool _isQuerying = false;
         private List<Models.Commit> _results = null;
         private Models.Commit _selected = null;

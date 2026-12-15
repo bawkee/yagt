@@ -46,6 +46,8 @@ namespace SourceGit.Models
     public partial class TextDiff
     {
         public List<TextDiffLine> Lines { get; set; } = new List<TextDiffLine>();
+        public string Repository { get; init; }
+        public bool IgnoresWhitespace { get; init; }
         public int MaxLineNumber = 0;
         public int AddedLines { get; set; } = 0;
         public int DeletedLines { get; set; } = 0;

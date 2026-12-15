@@ -96,8 +96,8 @@ namespace SourceGit.ViewModels
 
             if (Content is TextDiffContext ctx)
             {
-                if ((pref.UseFullTextDiff && _info.UnifiedLines != _entireFileLines) ||
-                    (!pref.UseFullTextDiff && _info.UnifiedLines == _entireFileLines) ||
+                if ((pref.UseFullTextDiff && _info.UnifiedLines != Commands.Diff.ENTIRE_FILE_CONTEXT) ||
+                    (!pref.UseFullTextDiff && _info.UnifiedLines == Commands.Diff.ENTIRE_FILE_CONTEXT) ||
                     (pref.IgnoreWhitespaceChangesInDiff != _info.IgnoreWhitespace))
                 {
                     LoadContent();
@@ -130,7 +130,7 @@ namespace SourceGit.ViewModels
             Task.Run(async () =>
             {
                 var pref = Preferences.Instance;
-                var numLines = pref.UseFullTextDiff ? _entireFileLines : _unifiedLines;
+                var numLines = pref.UseFullTextDiff ? Commands.Diff.ENTIRE_FILE_CONTEXT : _unifiedLines;
                 var ignoreWhitespace = pref.IgnoreWhitespaceChangesInDiff;
                 var ignoreCRAtEOL = pref.IgnoreCRAtEOLInDiff;
 
@@ -380,7 +380,6 @@ namespace SourceGit.ViewModels
             }
         }
 
-        private readonly int _entireFileLines = 999999999;
         private readonly string _repo;
         private readonly Models.DiffOption _option = null;
         private int _oldMode = 0;

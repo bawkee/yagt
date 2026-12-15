@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 using Avalonia;
@@ -13,6 +14,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
 using Avalonia.Media;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 
@@ -20,13 +22,16 @@ using AvaloniaEdit;
 using AvaloniaEdit.Document;
 using AvaloniaEdit.Editing;
 using AvaloniaEdit.Rendering;
-using AvaloniaEdit.TextMate;
 using AvaloniaEdit.Utils;
+
+using TextMateFontStyle = TextMateSharp.Themes.FontStyle;
 
 namespace SourceGit.Views
 {
     public class ThemedTextDiffPresenter : TextEditor
     {
+        protected const int MAX_DISPLAY_LINE_LENGTH = 1000;
+
         public class VerticalSeparatorMargin : AbstractMargin
         {
             public override void Render(DrawingContext context)
@@ -358,20 +363,44 @@ namespace SourceGit.Views
                         v.TextRunProperties.SetForegroundBrush(presenter.IndicatorForeground);
                         v.TextRunProperties.SetTypeface(new Typeface(presenter.FontFamily, FontStyle.Italic));
                     });
+                    return;
+                }
+
+                var syntax = presenter._diffView?.SyntaxHighlighting;
+                var tokens = syntax?.GetTokens(info, presenter.IsOld || info.Type == Models.TextDiffLineType.Deleted);
+                if (tokens == null)
+                    return;
+
+                var length = Math.Min(line.Length, MAX_DISPLAY_LINE_LENGTH);
+                foreach (var token in tokens)
+                {
+                    if (token.Start >= length)
+                        break;
+
+                    var end = Math.Min(token.End, length);
+                    if (end > token.Start)
+                    {
+                        ChangeLinePart(line.Offset + token.Start, line.Offset + end, element =>
+                        {
+                            var properties = element.TextRunProperties;
+                            if (token.Foreground != null)
+                                properties.SetForegroundBrush(token.Foreground);
+
+                            var fontStyle = token.FontStyle;
+                            if (fontStyle > TextMateFontStyle.None)
+                            {
+                                var typeface = properties.Typeface;
+                                var style = (fontStyle & TextMateFontStyle.Italic) != 0 ? FontStyle.Italic : typeface.Style;
+                                var weight = (fontStyle & TextMateFontStyle.Bold) != 0 ? FontWeight.Bold : typeface.Weight;
+                                properties.SetTypeface(new Typeface(typeface.FontFamily, style, weight, typeface.Stretch));
+
+                                if ((fontStyle & TextMateFontStyle.Underline) != 0)
+                                    properties.SetTextDecorations(TextDecorations.Underline);
+                            }
+                        });
+                    }
                 }
             }
-        }
-
-        public static readonly DirectProperty<ThemedTextDiffPresenter, string> FileNameProperty =
-            AvaloniaProperty.RegisterDirect<ThemedTextDiffPresenter, string>(
-                nameof(FileName),
-                static o => o.FileName,
-                static (o, v) => o.FileName = v);
-
-        public string FileName
-        {
-            get => _fileName;
-            set => SetAndRaise(FileNameProperty, ref _fileName, value);
         }
 
         public static readonly DirectProperty<ThemedTextDiffPresenter, bool> IsOldProperty =
@@ -482,15 +511,6 @@ namespace SourceGit.Views
             set => SetValue(BlockBorderHighlightBrushProperty, value);
         }
 
-        public static readonly StyledProperty<bool> UseSyntaxHighlightingProperty =
-            AvaloniaProperty.Register<ThemedTextDiffPresenter, bool>(nameof(UseSyntaxHighlighting));
-
-        public bool UseSyntaxHighlighting
-        {
-            get => GetValue(UseSyntaxHighlightingProperty);
-            set => SetValue(UseSyntaxHighlightingProperty, value);
-        }
-
         public static readonly StyledProperty<bool> ShowHiddenSymbolsProperty =
             AvaloniaProperty.Register<ThemedTextDiffPresenter, bool>(nameof(ShowHiddenSymbols));
 
@@ -523,11 +543,9 @@ namespace SourceGit.Views
             Options.ShowEndOfLine = false;
             Options.AllowScrollBelowDocument = false;
 
-            _lineStyleTransformer = new LineStyleTransformer(this);
-
             TextArea.TextView.Margin = new Thickness(2, 0);
             TextArea.TextView.BackgroundRenderers.Add(new LineBackgroundRenderer(this));
-            TextArea.TextView.LineTransformers.Add(_lineStyleTransformer);
+            TextArea.TextView.LineTransformers.Add(new LineStyleTransformer(this));
         }
 
         public void GotoChange(ViewModels.BlockNavigationDirection direction)
@@ -577,7 +595,10 @@ namespace SourceGit.Views
 
             TextArea.AddHandler(KeyDownEvent, OnTextAreaKeyDown, RoutingStrategies.Tunnel);
 
-            UpdateTextMate();
+            _diffView = this.FindAncestorOfType<TextDiffView>();
+            if (_diffView?.SyntaxHighlighting != null)
+                TextArea.TextView.Redraw();
+
             OnTextViewVisualLinesChanged(null, null);
         }
 
@@ -594,22 +615,14 @@ namespace SourceGit.Views
             TextArea.TextView.PointerWheelChanged -= OnTextViewPointerWheelChanged;
             TextArea.TextView.VisualLinesChanged -= OnTextViewVisualLinesChanged;
 
-            if (_textMate != null)
-            {
-                _textMate.Dispose();
-                _textMate = null;
-            }
+            _diffView = null;
         }
 
         protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
         {
             base.OnPropertyChanged(change);
 
-            if (change.Property == UseSyntaxHighlightingProperty)
-            {
-                UpdateTextMate();
-            }
-            else if (change.Property == ShowHiddenSymbolsProperty)
+            if (change.Property == ShowHiddenSymbolsProperty)
             {
                 var val = ShowHiddenSymbols;
                 Options.ShowTabs = val;
@@ -618,14 +631,6 @@ namespace SourceGit.Views
             else if (change.Property == TabWidthProperty)
             {
                 Options.IndentationSize = TabWidth;
-            }
-            else if (change.Property == FileNameProperty)
-            {
-                Models.TextMateHelper.SetGrammarByFileName(_textMate, FileName);
-            }
-            else if (change.Property.Name == nameof(ActualThemeVariant) && change.NewValue != null)
-            {
-                Models.TextMateHelper.SetThemeByApp(_textMate);
             }
             else if (change.Property == SelectedChunkProperty)
             {
@@ -820,31 +825,6 @@ namespace SourceGit.Views
             return [];
         }
 
-        private void UpdateTextMate()
-        {
-            if (UseSyntaxHighlighting)
-            {
-                if (_textMate == null)
-                {
-                    TextArea.TextView.LineTransformers.Remove(_lineStyleTransformer);
-                    _textMate = Models.TextMateHelper.CreateForEditor(this);
-                    TextArea.TextView.LineTransformers.Add(_lineStyleTransformer);
-                    Models.TextMateHelper.SetGrammarByFileName(_textMate, FileName);
-                }
-            }
-            else
-            {
-                if (_textMate != null)
-                {
-                    _textMate.Dispose();
-                    _textMate = null;
-                    GC.Collect();
-
-                    TextArea.TextView.Redraw();
-                }
-            }
-        }
-
         private bool CanCopyText()
         {
             var selection = TextArea.Selection;
@@ -962,14 +942,12 @@ namespace SourceGit.Views
             await this.CopyTextAsync(patchText);
         }
 
-        private string _fileName = string.Empty;
         private bool _isOld = false;
         private ViewModels.TextDiffSelectedChunk _selectedChunk = null;
         private ViewModels.BlockNavigation _blockNavigation = null;
-        private TextMate.Installation _textMate;
+        private TextDiffView _diffView;
         private TextLocation _lastSelectStart = TextLocation.Empty;
         private TextLocation _lastSelectEnd = TextLocation.Empty;
-        private LineStyleTransformer _lineStyleTransformer;
     }
 
     public class CombinedTextDiffPresenter : ThemedTextDiffPresenter
@@ -1014,10 +992,10 @@ namespace SourceGit.Views
                 var builder = new StringBuilder();
                 foreach (var line in diff.Lines)
                 {
-                    if (line.Content.Length > 1000)
+                    if (line.Content.Length > MAX_DISPLAY_LINE_LENGTH)
                     {
-                        builder.Append(line.Content.AsSpan(0, 1000));
-                        builder.Append($"...({line.Content.Length - 1000} characters trimmed)");
+                        builder.Append(line.Content.AsSpan(0, MAX_DISPLAY_LINE_LENGTH));
+                        builder.Append($"...({line.Content.Length - MAX_DISPLAY_LINE_LENGTH} characters trimmed)");
                     }
                     else
                     {
@@ -1206,10 +1184,10 @@ namespace SourceGit.Views
                 var lines = IsOld ? diff.Old : diff.New;
                 foreach (var line in lines)
                 {
-                    if (line.Content.Length > 1000)
+                    if (line.Content.Length > MAX_DISPLAY_LINE_LENGTH)
                     {
-                        builder.Append(line.Content.AsSpan(0, 1000));
-                        builder.Append($"...({line.Content.Length - 1000} characters trimmed)");
+                        builder.Append(line.Content.AsSpan(0, MAX_DISPLAY_LINE_LENGTH));
+                        builder.Append($"...({line.Content.Length - MAX_DISPLAY_LINE_LENGTH} characters trimmed)");
                     }
                     else
                     {
@@ -1525,6 +1503,8 @@ namespace SourceGit.Views
 
     public partial class TextDiffView : UserControl
     {
+        internal TextDiffSyntaxHighlighting SyntaxHighlighting { get; private set; }
+
         public static readonly DirectProperty<TextDiffView, ViewModels.TextDiffSelectedChunk> SelectedChunkProperty =
             AvaloniaProperty.RegisterDirect<TextDiffView, ViewModels.TextDiffSelectedChunk>(
                 nameof(SelectedChunk),
@@ -1540,6 +1520,29 @@ namespace SourceGit.Views
         public TextDiffView()
         {
             InitializeComponent();
+        }
+
+        protected override void OnLoaded(RoutedEventArgs e)
+        {
+            base.OnLoaded(e);
+            ViewModels.Preferences.Instance.PropertyChanged += OnPreferencesChanged;
+            ActualThemeVariantChanged += OnThemeChanged;
+            UpdateSyntaxHighlighting();
+        }
+
+        protected override void OnUnloaded(RoutedEventArgs e)
+        {
+            ActualThemeVariantChanged -= OnThemeChanged;
+            ViewModels.Preferences.Instance.PropertyChanged -= OnPreferencesChanged;
+            _syntaxRequest?.Cancel();
+            SyntaxHighlighting = null;
+            base.OnUnloaded(e);
+        }
+
+        protected override void OnDataContextChanged(EventArgs e)
+        {
+            base.OnDataContextChanged(e);
+            UpdateSyntaxHighlighting();
         }
 
         protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -1581,6 +1584,66 @@ namespace SourceGit.Views
 
             if (DataContext is ViewModels.TextDiffContext ctx)
                 ctx.SelectedChunk = null;
+        }
+
+        private void OnPreferencesChanged(object sender, PropertyChangedEventArgs e)
+        {
+            if (string.Equals(e.PropertyName, nameof(ViewModels.Preferences.UseSyntaxHighlighting), StringComparison.Ordinal))
+                UpdateSyntaxHighlighting();
+        }
+
+        private void OnThemeChanged(object sender, EventArgs e)
+        {
+            UpdateSyntaxHighlighting();
+        }
+
+        private async void UpdateSyntaxHighlighting()
+        {
+            _syntaxRequest?.Cancel();
+            if (SyntaxHighlighting != null)
+            {
+                SyntaxHighlighting = null;
+                RedrawSyntaxHighlighting();
+            }
+
+            if (!IsLoaded ||
+                !ViewModels.Preferences.Instance.UseSyntaxHighlighting ||
+                DataContext is not ViewModels.TextDiffContext { Data: { } diff, Option: { } option })
+                return;
+
+            using var request = new CancellationTokenSource();
+            _syntaxRequest = request;
+            var isDark = ActualThemeVariant == ThemeVariant.Dark;
+            try
+            {
+                var syntax = await Task.Run(() => TextDiffSyntaxHighlighting.LoadAsync(option, diff, isDark, request.Token));
+                if (!request.IsCancellationRequested && syntax != null)
+                {
+                    SyntaxHighlighting = syntax;
+                    RedrawSyntaxHighlighting();
+                }
+            }
+            catch (OperationCanceledException) when (request.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex)
+            {
+                Native.OS.LogException(ex);
+            }
+            finally
+            {
+                if (_syntaxRequest == request)
+                    _syntaxRequest = null;
+            }
+        }
+
+        private void RedrawSyntaxHighlighting()
+        {
+            foreach (var visual in this.GetVisualDescendants())
+            {
+                if (visual is ThemedTextDiffPresenter presenter)
+                    presenter.TextArea.TextView.Redraw();
+            }
         }
 
         private async void OnStageChunk(object _1, RoutedEventArgs _2)
@@ -1662,5 +1725,6 @@ namespace SourceGit.Views
         }
 
         private ViewModels.TextDiffSelectedChunk _selectedChunk = null;
+        private CancellationTokenSource _syntaxRequest;
     }
 }

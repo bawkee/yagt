@@ -58,26 +58,35 @@ namespace SourceGit.Models
             return reg.GetScopeByExtension(extension);
         }
 
-        public static IRawGrammar GetGrammar(string scopeName, RegistryOptions reg)
+        public static IRawGrammar GetGrammar(string scopeName, RegistryOptions reg, bool useCache)
         {
             if (string.IsNullOrEmpty(scopeName))
                 return null;
 
+            if (!useCache)
+                return LoadGrammar(scopeName, reg);
+
             if (s_cachedRawGrammars.TryGetValue(scopeName, out var cached))
                 return cached;
 
+            var raw = LoadGrammar(scopeName, reg);
+            s_cachedRawGrammars.Add(scopeName, raw);
+            return raw;
+        }
+
+        private static IRawGrammar LoadGrammar(string scopeName, RegistryOptions reg)
+        {
             foreach (var grammar in s_extraGrammars)
             {
                 if (grammar.Scope.Equals(scopeName, StringComparison.OrdinalIgnoreCase))
                 {
-                    var asset = AssetLoader.Open(new Uri($"avares://YAGT/Resources/Grammars/{grammar.File}",
+                    using var asset = AssetLoader.Open(new Uri($"avares://YAGT/Resources/Grammars/{grammar.File}",
                         UriKind.RelativeOrAbsolute));
 
                     try
                     {
-                        var raw = GrammarReader.ReadGrammarSync(new StreamReader(asset));
-                        s_cachedRawGrammars.Add(scopeName, raw);
-                        return raw;
+                        using var reader = new StreamReader(asset);
+                        return GrammarReader.ReadGrammarSync(reader);
                     }
                     catch
                     {
@@ -86,9 +95,7 @@ namespace SourceGit.Models
                 }
             }
 
-            var fallback = reg.GetGrammar(scopeName);
-            s_cachedRawGrammars.Add(scopeName, fallback);
-            return fallback;
+            return reg.GetGrammar(scopeName);
         }
 
         private record ExtraGrammar(string Scope, List<string> Extensions, string File)
@@ -99,14 +106,14 @@ namespace SourceGit.Models
         }
     }
 
-    public class RegistryOptionsWrapper(ThemeName defaultTheme) : IRegistryOptions
+    public class RegistryOptionsWrapper(ThemeName defaultTheme, bool cacheGrammars = true) : IRegistryOptions
     {
         public string LastScope { get; set; } = string.Empty;
 
         public IRawTheme GetTheme(string scopeName) => _backend.GetTheme(scopeName);
         public IRawTheme GetDefaultTheme() => _backend.GetDefaultTheme();
         public ICollection<string> GetInjections(string scopeName) => _backend.GetInjections(scopeName);
-        public IRawGrammar GetGrammar(string scopeName) => GrammarUtility.GetGrammar(scopeName, _backend);
+        public IRawGrammar GetGrammar(string scopeName) => GrammarUtility.GetGrammar(scopeName, _backend, cacheGrammars);
         public string GetScope(string filename) => GrammarUtility.GetScope(filename, _backend);
 
         public IRawTheme LoadTheme(ThemeName name)

@@ -4,12 +4,15 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace SourceGit.Commands
 {
     public partial class Diff : Command
     {
+        public const int ENTIRE_FILE_CONTEXT = 999999999;
+
         [GeneratedRegex(@"^@@ \-(\d+),?\d* \+(\d+),?\d* @@")]
         private static partial Regex REG_INDICATOR();
 
@@ -37,10 +40,11 @@ namespace SourceGit.Commands
 
         private const int MAX_INLINE_CONTENT_LENGTH = 1024;
         private const int MAX_INLINE_CHUNKS_PER_LINE = 16;
+        private const int MAX_SYNTAX_SOURCE_BYTES = 8 * 1024 * 1024;
 
         public Diff(string repo, Models.DiffOption opt, int numContextLines, bool ignoreWhitespace, bool ignoreCRAtEOL)
         {
-            _result.TextDiff = new Models.TextDiff();
+            _result.TextDiff = new Models.TextDiff { Repository = repo, IgnoresWhitespace = ignoreWhitespace };
 
             WorkingDirectory = repo;
             Context = repo;
@@ -57,7 +61,23 @@ namespace SourceGit.Commands
             Args = builder.ToString();
         }
 
-        public async Task<Models.DiffResult> ReadAsync()
+        public Task<Models.DiffResult> ReadAsync()
+        {
+            return ReadPatchAsync();
+        }
+
+        public static async Task<Models.TextDiff> ReadSyntaxSourceAsync(string repo, Models.DiffOption option, CancellationToken cancellationToken)
+        {
+            var command = new Diff(repo, option, ENTIRE_FILE_CONTEXT, false, false)
+            {
+                CancellationToken = cancellationToken,
+                _readForSyntax = true,
+            };
+            var result = await command.ReadPatchAsync().ConfigureAwait(false);
+            return result.TextDiff;
+        }
+
+        private async Task<Models.DiffResult> ReadPatchAsync()
         {
             try
             {
@@ -66,7 +86,15 @@ namespace SourceGit.Commands
                 proc.Start();
 
                 using var ms = new MemoryStream();
-                await proc.StandardOutput.BaseStream.CopyToAsync(ms, CancellationToken).ConfigureAwait(false);
+                if (_readForSyntax)
+                {
+                    if (!await ReadSyntaxPatchAsync(proc, ms).ConfigureAwait(false))
+                        return new Models.DiffResult();
+                }
+                else
+                {
+                    await proc.StandardOutput.BaseStream.CopyToAsync(ms, CancellationToken).ConfigureAwait(false);
+                }
 
                 if (ms.TryGetBuffer(out var buffer))
                 {
@@ -74,6 +102,9 @@ namespace SourceGit.Commands
                     var end = buffer.Offset + buffer.Count;
                     while (start < end)
                     {
+                        if (_readForSyntax)
+                            CancellationToken.ThrowIfCancellationRequested();
+
                         var lineEnd = Array.IndexOf(buffer.Array, (byte)'\n', start);
                         if (lineEnd < 0)
                         {
@@ -89,9 +120,10 @@ namespace SourceGit.Commands
                     }
                 }
 
-                await proc.WaitForExitAsync(CancellationToken).ConfigureAwait(false);
+                if (!_readForSyntax)
+                    await proc.WaitForExitAsync(CancellationToken).ConfigureAwait(false);
             }
-            catch
+            catch when (!_readForSyntax)
             {
                 // Ignore exceptions.
             }
@@ -138,6 +170,39 @@ namespace SourceGit.Commands
             }
 
             return _result;
+        }
+
+        private async Task<bool> ReadSyntaxPatchAsync(Process process, MemoryStream output)
+        {
+            try
+            {
+                process.BeginErrorReadLine();
+                var stream = process.StandardOutput.BaseStream;
+                var buffer = new byte[81920];
+                int count;
+                while ((count = await stream.ReadAsync(buffer, CancellationToken).ConfigureAwait(false)) > 0)
+                {
+                    if (output.Length + count > MAX_SYNTAX_SOURCE_BYTES)
+                        return false;
+
+                    output.Write(buffer, 0, count);
+                }
+
+                await process.WaitForExitAsync(CancellationToken).ConfigureAwait(false);
+                return process.ExitCode is 0 or 1; // A working-tree addition uses git diff --no-index.
+            }
+            finally
+            {
+                try
+                {
+                    if (!process.HasExited)
+                        process.Kill(true);
+                }
+                catch (InvalidOperationException)
+                {
+                    // The process has already exited.
+                }
+            }
         }
 
         private void ParseLine(ArraySegment<byte> lineBytes)
@@ -209,7 +274,7 @@ namespace SourceGit.Commands
         {
             var prefix = line[0];
             var content = line.Substring(1);
-            var rawContent = lineBytes[1..].ToArray();
+            var rawContent = _readForSyntax ? null : lineBytes[1..].ToArray();
             if (ParseLFSChange(prefix, content))
                 return true;
 
@@ -326,7 +391,7 @@ namespace SourceGit.Commands
         {
             if (_deleted.Count > 0)
             {
-                if (_added.Count == _deleted.Count)
+                if (!_readForSyntax && _added.Count == _deleted.Count)
                 {
                     for (int i = _added.Count - 1; i >= 0; i--)
                     {
@@ -370,5 +435,6 @@ namespace SourceGit.Commands
         private int _newLine = 0;
         private bool _isInChunk = false;
         private bool _isLFS = false;
+        private bool _readForSyntax = false;
     }
 }

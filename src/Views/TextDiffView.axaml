@@ -14,7 +14,6 @@
         <DataTemplate DataType="vm:CombinedTextDiff">
           <Grid ColumnDefinitions="*,1,12">
             <v:CombinedTextDiffPresenter Grid.Column="0"
-                                         FileName="{Binding Option.Path}"
                                          Foreground="{DynamicResource Brush.FG1}"
                                          LineBrush="{DynamicResource Brush.Border2}"
                                          EmptyContentBackground="{DynamicResource Brush.Diff.EmptyBG}"
@@ -27,7 +26,6 @@
                                          FontFamily="{DynamicResource Fonts.Monospace}"
                                          FontSize="{Binding Source={x:Static vm:Preferences.Instance}, Path=EditorFontSize}"
                                          TabWidth="{Binding Source={x:Static vm:Preferences.Instance}, Path=EditorTabWidth}"
-                                         UseSyntaxHighlighting="{Binding Source={x:Static vm:Preferences.Instance}, Path=UseSyntaxHighlighting}"
                                          WordWrap="{Binding Source={x:Static vm:Preferences.Instance}, Path=EnableDiffViewWordWrap}"
                                          ShowHiddenSymbols="{Binding Source={x:Static vm:Preferences.Instance}, Path=ShowHiddenSymbolsInDiffView}"
                                          SelectedChunk="{Binding SelectedChunk, Mode=TwoWay}"
@@ -54,7 +52,6 @@
 
             <v:SingleSideTextDiffPresenter Grid.Column="0"
                                            IsOld="True"
-                                           FileName="{Binding Option.Path}"
                                            Foreground="{DynamicResource Brush.FG1}"
                                            LineBrush="{DynamicResource Brush.Border2}"
                                            EmptyContentBackground="{DynamicResource Brush.Diff.EmptyBG}"
@@ -67,7 +64,6 @@
                                            FontFamily="{DynamicResource Fonts.Monospace}"
                                            FontSize="{Binding Source={x:Static vm:Preferences.Instance}, Path=EditorFontSize}"
                                            TabWidth="{Binding Source={x:Static vm:Preferences.Instance}, Path=EditorTabWidth}"
-                                           UseSyntaxHighlighting="{Binding Source={x:Static vm:Preferences.Instance}, Path=UseSyntaxHighlighting}"
                                            WordWrap="False"
                                            ShowHiddenSymbols="{Binding Source={x:Static vm:Preferences.Instance}, Path=ShowHiddenSymbolsInDiffView}"
                                            SelectedChunk="{Binding SelectedChunk, Mode=TwoWay}"
@@ -84,7 +80,6 @@
 
             <v:SingleSideTextDiffPresenter Grid.Column="2"
                                            IsOld="False"
-                                           FileName="{Binding Option.Path}"
                                            Foreground="{DynamicResource Brush.FG1}"
                                            LineBrush="{DynamicResource Brush.Border2}"
                                            EmptyContentBackground="{DynamicResource Brush.Diff.EmptyBG}"
@@ -97,7 +92,6 @@
                                            FontFamily="{DynamicResource Fonts.Monospace}"
                                            FontSize="{Binding Source={x:Static vm:Preferences.Instance}, Path=EditorFontSize}"
                                            TabWidth="{Binding Source={x:Static vm:Preferences.Instance}, Path=EditorTabWidth}"
-                                           UseSyntaxHighlighting="{Binding Source={x:Static vm:Preferences.Instance}, Path=UseSyntaxHighlighting}"
                                            WordWrap="False"
                                            ShowHiddenSymbols="{Binding Source={x:Static vm:Preferences.Instance}, Path=ShowHiddenSymbolsInDiffView}"
                                            SelectedChunk="{Binding SelectedChunk, Mode=TwoWay}"
